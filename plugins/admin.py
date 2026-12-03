@@ -17,14 +17,15 @@ from helpers import (
     build_links,
     clear_admin_menu,
     describe_post,
+    edit_links,
     edit_msg as edit,
     fmt_time,
     fwd_info,
     is_bot_admin,
-    links_markup,
     links_text,
     log_event,
     parse_ref,
+    send_links,
     set_admin_menu,
     shorten,
 )
@@ -102,6 +103,7 @@ LABELS = {
     "sponsor_url": "Sponsor Channel Link",
     "log_channel": "Log Channel ID",
     "permalink_enabled": "Permanent Links (Website)",
+    "permalink_template": "Permanent Link Format",
     "permalink_bot": "Redirect Bot Username",
     "link_expire": "Link Expiry",
     "site_name": "Website Name",
@@ -126,7 +128,7 @@ PAGES = {
     "fsub": ("📢 Force-Sub", ["fsub_text"]),
     "sponsor": ("🤝 Sponsor", ["sponsor_label", "sponsor_url"]),
     "logs": ("📝 Log Channel", ["log_channel"]),
-    "website": ("🌐 Website", ["permalink_enabled", "permalink_bot", "link_expire", "redirect_timer", "site_name", "site_tagline"]),
+    "website": ("🌐 Website", ["permalink_enabled", "permalink_template", "permalink_bot", "link_expire", "redirect_timer", "site_name", "site_tagline"]),
     "stream": ("🎬 Streaming", ["stream_enabled", "stream_expire", "stream_base_url"]),
     "free": ("🎁 Free Limit", ["free_limit", "free_notice"]),
     "clones": ("🧬 Clones", ["clone_enabled", "clone_max_total", "clone_max_per_user"]),
@@ -145,7 +147,7 @@ PAGES = {
 BOOL = {"clone_enabled", "smart_colors", "quote_replies", "verify_midnight_reset", "welcome_preview_large", "welcome_preview_above", "join_enabled", "premium_reminder", "premium_skip_cooldown", "free_notice", "maintenance", "shortener_alias", "permalink_enabled", "stream_enabled", "protect_content", "premium_skip_verify", "premium_skip_fsub", "premium_no_autodelete"}
 NUM = {"clone_max_total", "clone_max_per_user", "join_expire", "link_cooldown", "premium_remind_before", "free_limit", "alias_length", "redirect_timer", "link_expire", "stream_expire", "auto_delete", "verify_expire", "verify_gap", "verify_min_time"}
 RAW = {"welcome_photo", "welcome_buttons", "v1_api_url", "v1_api_key", "v2_api_url", "v2_api_key",
-       "verify_tutorial", "premium_contact", "sponsor_label", "sponsor_url", "stream_base_url", "permalink_bot", "site_name", "site_tagline", "plans_list", "pay_photo", "upi_id", "developer_name", "developer_link", "welcome_link"}
+       "verify_tutorial", "premium_contact", "sponsor_label", "sponsor_url", "stream_base_url", "permalink_template", "permalink_bot", "site_name", "site_tagline", "plans_list", "pay_photo", "upi_id", "developer_name", "developer_link", "welcome_link"}
 
 
 def show(key):
@@ -226,6 +228,11 @@ async def settings_cb(client, q):
         "welcome": "\n\nWelcome Image Link: when set, /start shows a clickable preview card of that link (an image page such as ibb.co works well) instead of the attached photo. Tapping the card opens the link. Leave it empty to use the attached photo.",
         "general": "\n\nButton Colour: blue / green / red / off for every button of the bot. Smart Button Colours: Cancel buttons red, settings switches green when ON and blue when OFF (needs a library and Telegram app that support coloured buttons). Quote Replies OFF (default): the bot sends its answers as normal messages. ON: every answer is a quoted reply to the user's message.",
         "clones": "\n\nWhen ON, users can request their own copy of this bot with /clone (they create a bot in @BotFather and send you its token). You accept or reject every request. Each clone has its own settings, users and premium. Every clone uses memory on your server, so keep the limits low. Manage them with /clones.",
+        "website": "\n\nPermanent Link Format: where permanent links point. Empty = this server (Server Public URL + /f/code). "
+                   "A plain address like https://my.vercel.app = https://my.vercel.app/f/code (that site must forward /f/* to this server). "
+                   "Or a full format with placeholders: {code} short code (needs this server), {payload} the link data itself "
+                   "(works with a static redirect page, no server needed), {bot} bot username, {server} Server Public URL. "
+                   "Example: https://my.vercel.app/?p={payload}",
         "maint": "\n\nWhen ON, normal users only see the maintenance message. Admins keep working.",
         }.get(page, "")
         return await edit(q.message, f"{PAGES[page][0]} settings{hint}", await page_kb(page))
@@ -765,10 +772,8 @@ async def chanlink_pick(client, q):
     STATE.pop(q.from_user.id, None)
     links = await build_links(client, f"j_{chat}_0")
     await q.answer()
-    await edit(
-        q.message,
-        f"✅ <b>Channel link ready</b>\n📡 {html.escape(ch['title'])}\n\n{links_text(links)}",
-        links_markup(links),
+    await edit_links(
+        client, q.message, f"✅ <b>Channel link ready</b>\n📡 {html.escape(ch['title'])}\n\n{links_text(links)}", links
     )
 
 
@@ -795,9 +800,10 @@ async def chanlink_input(client, m):
         return await m.reply("❌ That message does not exist (it may have been deleted).")
     STATE.pop(m.from_user.id, None)
     links = await build_links(client, f"j_{chat}_{mid}")
-    await m.reply(
+    await send_links(
+        client,
+        m,
         f"✅ <b>One-time join link ready</b>\n📡 {html.escape(ch['title'])}\n"
         f"📄 Post #{mid}: {describe_post(msg)}\n\n{links_text(links)}",
-        reply_markup=links_markup(links),
-        disable_web_page_preview=True,
+        links,
     )

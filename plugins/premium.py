@@ -10,7 +10,7 @@ from pyrogram.types import InlineKeyboardButton as Btn
 from pyrogram.types import InlineKeyboardMarkup as Markup
 
 from database import db
-from helpers import STATE, admin_f, fmt_time
+from helpers import STATE, admin_f, fmt_time, send_buttons
 from smallcaps import sc
 
 log = logging.getLogger("premium")
@@ -155,19 +155,11 @@ async def buy_cb(client, q):
         f"{upi_line}\n"
         "📸 Now send the payment screenshot here.\n/cancel to stop."
     )
-    rows = [[Btn("❌ Cancel", callback_data="pay_cancel")]]
-    ub = upi_button()
-    if ub:  # the Copy UPI button sits right under Cancel
-        rows.append([ub])
-    kb = Markup(rows)
+    rows = [[{"text": "❌ Cancel", "callback": "pay_cancel"}]]
+    if upi:  # the Copy UPI button sits right under Cancel: one tap copies the ID
+        rows.append([{"text": "📋 Copy UPI ID", "copy": upi}])
     await q.answer()
-    photo = db.get("pay_photo")
-    if photo:
-        try:
-            return await client.send_photo(q.message.chat.id, photo, caption=text, reply_markup=kb)
-        except Exception as e:
-            log.warning("pay_photo failed: %s", e)
-    await client.send_message(q.message.chat.id, text, reply_markup=kb)
+    await send_buttons(client, q.message.chat.id, text, rows, photo=db.get("pay_photo") or None)
 
 
 @Client.on_callback_query(filters.regex("^pay_cancel$"))

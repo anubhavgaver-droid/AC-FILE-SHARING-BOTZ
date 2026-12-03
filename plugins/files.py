@@ -11,11 +11,12 @@ from helpers import (
     STATE,
     admin_f,
     build_links,
+    edit_links,
     is_bot_admin,
-    links_markup,
     links_text,
     mirror_save,
     parse_ref,
+    send_links,
 )
 
 PM = filters.private & admin_f
@@ -78,11 +79,12 @@ async def stop_custom(client, q):
     key = secrets.token_urlsafe(6)
     await db.batches.insert_one({"_id": key, "chat_id": int(db.get("db_channel")), "ids": st["ids"]})
     links = await build_links(client, f"c_{key}")
-    await q.message.edit_text(
+    await edit_links(
+        client,
+        q.message,
         f"✅ <b>Custom batch ready</b> ({len(st['ids'])} files)\n\n{links_text(links)}"
         + (f"\n⚠️ Mirror copy failed for {st['mfail']} item(s)." if st.get("mfail") else ""),
-        reply_markup=links_markup(links),
-        disable_web_page_preview=True,
+        links,
     )
 
 
@@ -115,8 +117,7 @@ async def flow(client, m):
         if mode == "single":
             links = await build_links(client, f"s_{chan}_{copied.id}")
             warn = f"\n⚠️ Mirror copy failed: <code>{html.escape(merr)[:150]}</code>" if merr else ""
-            return await m.reply(f"✅ {links_text(links)}{warn}", reply_markup=links_markup(links), quote=True,
-                                 disable_web_page_preview=True)
+            return await send_links(client, m, f"✅ {links_text(links)}{warn}", links)
         st["ids"].append(copied.id)
         if merr:
             st["mfail"] = st.get("mfail", 0) + 1
@@ -151,8 +152,4 @@ async def flow(client, m):
         STATE.pop(uid)
         first, last = sorted((st["first"], msg_id))
         links = await build_links(client, f"b_{chat_id}_{first}_{last}")
-        await m.reply(
-            f"✅ <b>Batch ready</b> ({last - first + 1} messages)\n\n{links_text(links)}",
-            reply_markup=links_markup(links),
-            disable_web_page_preview=True,
-        )
+        await send_links(client, m, f"✅ <b>Batch ready</b> ({last - first + 1} messages)\n\n{links_text(links)}", links)
