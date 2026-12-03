@@ -2,6 +2,7 @@
 
 Tags, <code>/<pre> blocks, URLs, @usernames, /commands and #hashtags are left untouched.
 """
+import functools
 import re
 
 from pyrogram import Client
@@ -61,6 +62,7 @@ def patch():
     async def answer_callback_query(self, callback_query_id, text=None, *a, **kw):
         return await o_ans(self, callback_query_id, sc(text), *a, **kw)
 
+    @functools.wraps(o_btn)
     def btn_init(self, text, *a, **kw):
         o_btn(self, sc(text), *a, **kw)
 

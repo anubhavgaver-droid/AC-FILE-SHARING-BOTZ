@@ -35,6 +35,7 @@ DEFAULTS = {
     "db_channel": DB_CHANNEL,
     "log_channel": LOG_CHANNEL,
     "permalink_enabled": False,  # website (permanent) links on/off
+    "permalink_template": "",  # address format of permanent links, e.g. https://my.page/?p={payload} (empty = this server)
     "permalink_bot": "",  # redirect to this bot username; empty = this bot
     "link_expire": 0,  # seconds, 0 = never expires
     "site_name": "File Store",

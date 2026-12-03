@@ -3,12 +3,14 @@ import base64
 import hashlib
 import hmac
 import html
+import inspect
 import json
 import logging
 import math
 import re
 import secrets
 import time
+from types import SimpleNamespace
 from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 
@@ -200,28 +202,46 @@ def make_link(client, raw: str) -> str:
     return f"https://t.me/{client.me.username}?start={b64e(raw)}"
 
 
-async def _permalink(raw: str):
-    """The website (permanent) link, or None when the feature is off / there is no public server URL."""
-    base = base_url()
-    if not (db.get("permalink_enabled") and base):
+async def _permalink(client, raw: str):
+    """The permanent (website) link for one payload, or None when the feature is off or cannot be built.
+
+    'Permanent Link Format' (/settings -> Website) decides the address:
+      empty                      -> <Server Public URL>/f/<code>        (this server, the default)
+      https://my.page            -> https://my.page/f/<code>            (your domain forwards /f/* to this server)
+      text with placeholders     -> {code} short code (needs this server), {payload} the link data itself (works
+                                    with a static page), {bot} bot username, {server} Server Public URL"""
+    if not db.get("permalink_enabled"):
         return None
-    code = secrets.token_urlsafe(5)
-    ttl = int(db.get("link_expire") or 0)
-    now = time.time()
-    await db.links.insert_one(
-        {"_id": code, "payload": b64e(raw), "at": now, "exp": now + ttl if ttl else 0, "revoked": False, "hits": 0}
-    )
-    return f"{base}/f/{code}"
+    base = base_url()
+    tpl = (db.get("permalink_template") or "").strip()
+    if tpl and not tpl.startswith(("http://", "https://")):
+        tpl = ""  # not a web address: ignored
+    if tpl and not any(p in tpl for p in ("{code}", "{payload}", "{bot}", "{server}")):
+        tpl = tpl.rstrip("/") + "/f/{code}"
+    if not tpl:
+        tpl = "{server}/f/{code}"
+    if "{server}" in tpl and not base:
+        return None
+    code = ""
+    if "{code}" in tpl:
+        code = secrets.token_urlsafe(5)
+        ttl = int(db.get("link_expire") or 0)
+        now = time.time()
+        await db.links.insert_one(
+            {"_id": code, "payload": b64e(raw), "at": now, "exp": now + ttl if ttl else 0, "revoked": False, "hits": 0}
+        )
+    bot = (db.get("permalink_bot") or "").lstrip("@") or client.me.username
+    return tpl.replace("{code}", code).replace("{payload}", b64e(raw)).replace("{bot}", bot).replace("{server}", base)
 
 
 async def build_links(client, raw: str) -> dict:
     """Both links for one payload: the original bot link ('direct') and, when Permanent Links is ON,
     the website link ('perm', else None)."""
+    perm = await _permalink(client, raw)
     return {
         "direct": make_link(client, raw),
-        "perm": await _permalink(raw),
-        # Permanent Links is ON but there is no public server URL, so no website link could be made
-        "warn": bool(db.get("permalink_enabled")) and not base_url(),
+        "perm": perm,
+        "warn": bool(db.get("permalink_enabled")) and perm is None,  # ON, but no website link could be made
     }
 
 
@@ -231,13 +251,26 @@ async def build_link(client, raw: str) -> str:
     return links["perm"] or links["direct"]
 
 
-COPY_CACHE = {}  # short key -> text, used by the fallback copy button
+COPY_CACHE = {}  # short key -> text, used by the last-resort copy button
+_COPY_OK = {}
+
+
+def copy_supported() -> bool:
+    """True when the installed library can build Telegram's copy button (InlineKeyboardButton(copy_text=...))."""
+    if "v" not in _COPY_OK:
+        try:
+            from pyrogram.types import CopyTextButton  # noqa: F401
+
+            _COPY_OK["v"] = "copy_text" in inspect.signature(Btn.__init__).parameters
+        except Exception:
+            _COPY_OK["v"] = False
+    return _COPY_OK["v"]
 
 
 def copy_button(label: str, text: str):
-    """A button that copies `text` to the clipboard when tapped (Telegram's copy button). On a library
-    without it (or for text longer than 256 characters) a normal button sends the text in a tap-to-copy message."""
-    if len(text) <= 256:
+    """A library button that copies `text` on one tap. Only when the library cannot build it (or the text is
+    longer than Telegram's 256 characters) a normal button is returned that sends the text in a message."""
+    if len(text) <= 256 and copy_supported():
         try:
             from pyrogram.types import CopyTextButton
 
@@ -251,6 +284,40 @@ def copy_button(label: str, text: str):
     return Btn(label, callback_data=f"cp_{key}")
 
 
+def _share_url(link: str) -> str:
+    return f"https://t.me/share/url?url={quote(link, safe='')}"
+
+
+def link_rows(links: dict) -> list:
+    """Button rows for a link result, as plain specs: {'text', 'copy' | 'url' | 'callback'}."""
+    if links.get("perm"):
+        return [
+            [{"text": "📋 Copy Permanent", "copy": links["perm"]}, {"text": "📋 Copy Bot Link", "copy": links["direct"]}],
+            [{"text": "🔁 Share Permanent", "url": _share_url(links["perm"])},
+             {"text": "🔁 Share Bot Link", "url": _share_url(links["direct"])}],
+        ]
+    return [[{"text": "🔁 Share", "url": _share_url(links["direct"])}]]
+
+
+def rows_to_markup(rows: list):
+    out = []
+    for row in rows:
+        r = []
+        for b in row:
+            if "copy" in b:
+                r.append(copy_button(b["text"], b["copy"]))
+            elif "url" in b:
+                r.append(Btn(b["text"], url=b["url"]))
+            else:
+                r.append(Btn(b["text"], callback_data=b["callback"]))
+        out.append(r)
+    return Markup(out)
+
+
+def links_markup(links: dict):
+    return rows_to_markup(link_rows(links))
+
+
 def links_text(links: dict) -> str:
     """The link(s) as tap-to-copy text. Two labelled links when Permanent Links is ON."""
     if links.get("perm"):
@@ -259,27 +326,107 @@ def links_text(links: dict) -> str:
             f"🤖 <b>Bot link</b>\n<code>{links['direct']}</code>"
         )
     note = (
-        "\n\n⚠️ Permanent Links is ON, but the Server Public URL is not set, so only the bot link was made. "
-        "Set it in /settings → Streaming."
+        "\n\n⚠️ Permanent Links is ON, but no website link could be made. Set the Server Public URL "
+        "(/settings → Streaming) or a Permanent Link Format (/settings → Website)."
         if links.get("warn")
         else ""
     )
     return f"<code>{links['direct']}</code>{note}"
 
 
-def links_markup(links: dict):
-    """Permanent Links ON: copy AND share buttons for both links (permanent link + bot link).
-    Permanent Links OFF: the Share button, as before."""
+# ---- one-tap copy buttons that work on ANY library: straight through the Telegram Bot API ----
+async def bot_api(client, method: str, payload: dict):
+    token = getattr(client, "bot_token", None)
+    if not token:
+        raise RuntimeError("this client has no bot token")
+    async with aiohttp.ClientSession() as s:
+        async with s.post(
+            f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=aiohttp.ClientTimeout(total=20)
+        ) as r:
+            data = await r.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"{method}: {data.get('description')}")
+    return data["result"]
 
-    def share(link):
-        return f"https://t.me/share/url?url={quote(link, safe='')}"
 
-    if links.get("perm"):
-        return Markup([
-            [copy_button("📋 Copy Permanent", links["perm"]), copy_button("📋 Copy Bot Link", links["direct"])],
-            [Btn("🔁 Share Permanent", url=share(links["perm"])), Btn("🔁 Share Bot Link", url=share(links["direct"]))],
-        ])
-    return Markup([[Btn("🔁 Share", url=share(links["direct"]))]])
+def _raw_style(b: dict, base: str):
+    if base not in ("primary", "success", "danger"):
+        return None  # 'Button Colour' is OFF
+    if db.get("smart_colors") and ("cancel" in b["text"].lower() or str(b.get("callback", "")).endswith("cancel")):
+        return "danger"
+    return base
+
+
+def _raw_markup(rows: list) -> dict:
+    base = (db.get("button_style") or "").strip().lower()
+    out = []
+    for row in rows:
+        r = []
+        for b in row:
+            j = {"text": sc(b["text"])}
+            if "copy" in b:
+                j["copy_text"] = {"text": b["copy"][:256]}
+            elif "url" in b:
+                j["url"] = b["url"]
+            else:
+                j["callback_data"] = b["callback"]
+            style = _raw_style(b, base)
+            if style:
+                j["style"] = style
+            r.append(j)
+        out.append(r)
+    return {"inline_keyboard": out}
+
+
+async def send_buttons(client, chat_id, text: str, rows: list, photo=None):
+    """Sends `text` (HTML) with inline buttons. Copy buttons copy on ONE tap: through the library when it has
+    them, otherwise straight through the Bot API. Only if both fail a tap-to-copy-message button is used."""
+    for pic in ([photo, None] if photo else [None]):
+        if copy_supported():
+            try:
+                mk = rows_to_markup(rows)
+                if pic:
+                    return await client.send_photo(chat_id, pic, caption=text, reply_markup=mk)
+                return await client.send_message(chat_id, text, reply_markup=mk, disable_web_page_preview=True)
+            except Exception as e:
+                log.warning("copy buttons through the library failed (%s); using the Bot API", e)
+        try:
+            payload = {"chat_id": chat_id, "parse_mode": "HTML", "reply_markup": _raw_markup(rows)}
+            if pic:
+                payload.update(photo=pic, caption=sc(text))
+                res = await bot_api(client, "sendPhoto", payload)
+            else:
+                payload.update(text=sc(text), link_preview_options={"is_disabled": True})
+                res = await bot_api(client, "sendMessage", payload)
+            return SimpleNamespace(id=res["message_id"], chat=SimpleNamespace(id=chat_id))
+        except Exception as e:
+            log.warning("Bot API send failed: %s", e)
+    return await client.send_message(chat_id, text, reply_markup=rows_to_markup(rows), disable_web_page_preview=True)
+
+
+async def edit_buttons(client, msg, text: str, rows: list):
+    if copy_supported():
+        try:
+            return await msg.edit_text(text, reply_markup=rows_to_markup(rows), disable_web_page_preview=True)
+        except Exception as e:
+            log.warning("copy buttons through the library failed (%s); using the Bot API", e)
+    try:
+        await bot_api(client, "editMessageText", {
+            "chat_id": msg.chat.id, "message_id": msg.id, "text": sc(text), "parse_mode": "HTML",
+            "reply_markup": _raw_markup(rows), "link_preview_options": {"is_disabled": True},
+        })
+        return msg
+    except Exception as e:
+        log.warning("Bot API edit failed: %s", e)
+    return await msg.edit_text(text, reply_markup=rows_to_markup(rows), disable_web_page_preview=True)
+
+
+async def send_links(client, m, text: str, links: dict):
+    return await send_buttons(client, m.chat.id, text, link_rows(links))
+
+
+async def edit_links(client, msg, text: str, links: dict):
+    return await edit_buttons(client, msg, text, link_rows(links))
 
 
 # ---------------- misc ----------------
