@@ -9,6 +9,7 @@ from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardButton as Btn
 from pyrogram.types import InlineKeyboardMarkup as Markup
 
+import monetag
 from database import CLONE_FORCED
 from database import DEFAULTS, db
 from helpers import (
@@ -25,6 +26,7 @@ from helpers import (
     links_text,
     log_event,
     parse_ref,
+    send_buttons,
     send_links,
     set_admin_menu,
     shorten,
@@ -74,6 +76,15 @@ LABELS = {
     "plans_text": "Plans Text",
     "plans_list": "Plans List (buttons)",
     "upi_id": "UPI ID",
+    "monetag_enabled": "Monetag Ads",
+    "monetag_zone": "Zone ID",
+    "monetag_verify": "Ad Verification",
+    "monetag_percent": "Ads on % of links",
+    "monetag_period": "No ads for (by time)",
+    "monetag_sdk_url": "Monetag SDK URL",
+    "monetag_tutorial": "Tutorial Link",
+    "monetag_text": "Ad Message",
+    "monetag_min_seconds": "Min seconds (page-only mode)",
     "clone_enabled": "Clone Bots",
     "clone_max_total": "Max Clones on this Server",
     "clone_max_per_user": "Max Clones per User",
@@ -131,6 +142,11 @@ PAGES = {
     "website": ("🌐 Website", ["permalink_enabled", "permalink_template", "permalink_bot", "link_expire", "redirect_timer", "site_name", "site_tagline"]),
     "stream": ("🎬 Streaming", ["stream_enabled", "stream_expire", "stream_base_url"]),
     "free": ("🎁 Free Limit", ["free_limit", "free_notice"]),
+    "monetag": (
+        "🎯 Monetag Ads",
+        ["monetag_enabled", "monetag_zone", "monetag_verify", "monetag_percent", "monetag_period",
+         "monetag_sdk_url", "monetag_tutorial", "monetag_text", "monetag_min_seconds"],
+    ),
     "clones": ("🧬 Clones", ["clone_enabled", "clone_max_total", "clone_max_per_user"]),
     "general": ("⚙️ General", ["button_style", "smart_colors", "quote_replies"]),
     "about": ("ℹ️ About & Features", ["features_text", "developer_name", "developer_link", "about_extra"]),
@@ -144,10 +160,10 @@ PAGES = {
          "premium_no_autodelete", "premium_reminder", "premium_remind_before"],
     ),
 }
-BOOL = {"clone_enabled", "smart_colors", "quote_replies", "verify_midnight_reset", "welcome_preview_large", "welcome_preview_above", "join_enabled", "premium_reminder", "premium_skip_cooldown", "free_notice", "maintenance", "shortener_alias", "permalink_enabled", "stream_enabled", "protect_content", "premium_skip_verify", "premium_skip_fsub", "premium_no_autodelete"}
-NUM = {"clone_max_total", "clone_max_per_user", "join_expire", "link_cooldown", "premium_remind_before", "free_limit", "alias_length", "redirect_timer", "link_expire", "stream_expire", "auto_delete", "verify_expire", "verify_gap", "verify_min_time"}
+BOOL = {"monetag_enabled", "clone_enabled", "smart_colors", "quote_replies", "verify_midnight_reset", "welcome_preview_large", "welcome_preview_above", "join_enabled", "premium_reminder", "premium_skip_cooldown", "free_notice", "maintenance", "shortener_alias", "permalink_enabled", "stream_enabled", "protect_content", "premium_skip_verify", "premium_skip_fsub", "premium_no_autodelete"}
+NUM = {"monetag_percent", "monetag_period", "monetag_min_seconds", "clone_max_total", "clone_max_per_user", "join_expire", "link_cooldown", "premium_remind_before", "free_limit", "alias_length", "redirect_timer", "link_expire", "stream_expire", "auto_delete", "verify_expire", "verify_gap", "verify_min_time"}
 RAW = {"welcome_photo", "welcome_buttons", "v1_api_url", "v1_api_key", "v2_api_url", "v2_api_key",
-       "verify_tutorial", "premium_contact", "sponsor_label", "sponsor_url", "stream_base_url", "permalink_template", "permalink_bot", "site_name", "site_tagline", "plans_list", "pay_photo", "upi_id", "developer_name", "developer_link", "welcome_link"}
+       "verify_tutorial", "premium_contact", "sponsor_label", "sponsor_url", "stream_base_url", "permalink_template", "permalink_bot", "site_name", "site_tagline", "plans_list", "pay_photo", "upi_id", "developer_name", "developer_link", "welcome_link", "monetag_zone", "monetag_sdk_url", "monetag_tutorial"}
 
 
 def show(key):
@@ -166,6 +182,10 @@ def show(key):
         return {"primary": "🔵 Blue", "success": "🟢 Green", "danger": "🔴 Red"}.get(v or "off", "Off")
     if key in ("clone_max_total", "clone_max_per_user"):
         return str(int(v or 0))
+    if key == "monetag_verify":
+        return "Postback (secure)" if (v or "postback") == "postback" else "Page only (weak)"
+    if key == "monetag_percent":
+        return f"{int(v or 0)}%"
     if key == "free_limit":
         return f"{int(v)} link(s)" if v else "Off (verify at once)"
     if key == "alias_length":
@@ -191,6 +211,11 @@ async def page_kb(page):
         rows.append([Btn("➕ Add Channel", callback_data="fs_add")])
         async for c in db.fsub.find({}):
             rows.append([Btn(f"🗑 {c['title']} ({c['mode']})", callback_data=f"fs_del_{c['chat_id']}")])
+    if page == "monetag":
+        names = {"every": "Every link", "some": "Some links", "alternate": "Alternate links", "time": "By time"}
+        rows.insert(0, [Btn(f"🎛 Ads Mode: {names.get(db.get('monetag_mode') or 'every', 'Every link')}", callback_data="pg_monetagmode")])
+        rows.append([Btn("📋 Postback URL", callback_data="mt_pb"), Btn("📊 Ads Today", callback_data="mt_stats")])
+        rows.append([Btn("🧪 Check Setup", callback_data="mt_check")])
     if page == "joinch":
         rows.append([Btn("➕ Connect Channel", callback_data="jc_add")])
         async for c in db.channels.find({}):
@@ -215,6 +240,9 @@ async def settings_cb(client, q):
         STATE.pop(q.from_user.id, None)  # Back dabane par pending input cancel
     if d == "pg_main":
         return await edit(q.message, "⚙️ <b>Bot Settings</b>", main_kb())
+    if d == "pg_monetagmode":
+        text, kb = mode_view()
+        return await edit(q.message, text, kb)
     if d.startswith("pg_"):
         page = d[3:]
         hint = {
@@ -233,12 +261,17 @@ async def settings_cb(client, q):
                    "Or a full format with placeholders: {code} short code (needs this server), {payload} the link data itself "
                    "(works with a static redirect page, no server needed), {bot} bot username, {server} Server Public URL. "
                    "Example: https://my.vercel.app/?p={payload}",
+        "monetag": "\n\nSteps: 1) In Monetag add your bot as a Telegram Mini App and create an SDK zone. 2) Send the Zone ID here (Zone ID). "
+                   "3) Tap 📋 Postback URL and paste that address into the zone's Postback URL field in Monetag. "
+                   "4) Switch Monetag Ads ON. While ON, ads replace the shortener verification. Use 🧪 Check Setup to test.",
         "maint": "\n\nWhen ON, normal users only see the maintenance message. Admins keep working.",
         }.get(page, "")
         return await edit(q.message, f"{PAGES[page][0]} settings{hint}", await page_kb(page))
     key = d[2:]
     if key in BOOL:
         await db.set(key, not db.get(key))
+    elif key == "monetag_verify":
+        await db.set(key, "trust" if (db.get(key) or "postback") == "postback" else "postback")
     elif key == "button_style":
         order = ["primary", "success", "danger", "off"]
         cur = db.get(key) or "off"
@@ -280,6 +313,10 @@ async def set_value(client, m):
         val = m.photo.file_id
     elif not m.text:
         return await m.reply("📝 Please send text.")
+    elif key == "monetag_zone":
+        if not txt.isdigit() or not 3 <= len(txt) <= 12:
+            return await m.reply("🔢 A Monetag Zone ID is a number (3-12 digits). Copy it from your Monetag dashboard.")
+        val = txt
     elif key in ("log_channel", "mirror_channel"):
         if not txt.lstrip("-").isdigit() or not await is_bot_admin(client, int(txt)):
             return await m.reply("❌ Send a valid channel ID (-100...) and make the bot an admin in that channel.")
@@ -807,3 +844,52 @@ async def chanlink_input(client, m):
         f"📄 Post #{mid}: {describe_post(msg)}\n\n{links_text(links)}",
         links,
     )
+
+
+# ---------------- Monetag ads: mode page, postback URL, statistics ----------------
+MODES = [("every", "Every Link"), ("some", "Some Links"), ("alternate", "Alternate Links"), ("time", "By Time")]
+
+
+def mode_view():
+    cur = db.get("monetag_mode") or "every"
+    text = (
+        "🎛 <b>Ads Mode</b>\n\n"
+        "• <b>Every link</b>: an ad on every link a user opens.\n"
+        "• <b>Some links</b>: ads on a percentage of links (set the percentage on the Monetag page).\n"
+        "• <b>Alternate links</b>: ad on the 1st link, none on the 2nd, ad on the 3rd...\n"
+        "• <b>By time</b>: after one ad the user gets no ads for the time you set (like token verification).\n\n"
+        f"Current mode: <b>{dict(MODES).get(cur, 'Every Link')}</b>"
+    )
+    rows = [[Btn(("✅ " if k == cur else "") + label, callback_data=f"mm_{k}")] for k, label in MODES]
+    rows.append([Btn("⬅️ Back", callback_data="pg_monetag")])
+    return text, Markup(rows)
+
+
+@Client.on_callback_query(filters.regex(r"^(mm|mt)_") & admin_f)
+async def monetag_cb(client, q):
+    d = q.data
+    if d.startswith("mm_"):
+        key = d[3:]
+        if key not in dict(MODES):
+            return await q.answer()
+        await db.set("monetag_mode", key)
+        await q.answer("Saved")
+        text, kb = mode_view()
+        return await edit(q.message, text, kb)
+    if d == "mt_stats":
+        n = await db.ads_today(monetag.today_start())
+        return await q.answer(f"Ads watched today: {n}", show_alert=True)
+    if d == "mt_check":
+        await q.answer()
+        return await client.send_message(q.message.chat.id, await monetag.check_text())
+    if d == "mt_pb":
+        if not monetag.server_url():
+            return await q.answer("Set the Server Public URL first (Settings → Streaming).", show_alert=True)
+        url = monetag.postback_url(await monetag.ensure_secret())
+        await q.answer()
+        return await send_buttons(
+            client, q.message.chat.id,
+            "📋 <b>Postback URL</b>\n\nPaste this into the <b>Postback URL</b> field of your Monetag SDK zone. "
+            "Keep it private: it contains your secret.\n\n<code>" + html.escape(url) + "</code>",
+            [[{"text": "📋 Copy Postback URL", "copy": url}]],
+        )

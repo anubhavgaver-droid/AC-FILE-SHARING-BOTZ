@@ -10,6 +10,7 @@ from pyrogram.types import InlineKeyboardButton as Btn
 from pyrogram.types import InlineKeyboardMarkup as Markup
 
 from config import BOT_VERSION
+import monetag
 from database import db
 from helpers import (
     cooldown_left,
@@ -181,7 +182,8 @@ async def start(client, m):
                     ),
                 )
         if not (prem and db.get("premium_skip_verify")):
-            stage = await next_stage(uid)
+            ads = monetag.enabled()  # Monetag ads replace the shortener verification while they are ON
+            stage = (1 if await monetag.ad_required(uid) else 0) if ads else await next_stage(uid)
             if stage:
                 free = int(db.get("free_limit") or 0)
                 used = await db.free_used(uid) if (stage == 1 and free > 0) else 0
@@ -189,6 +191,8 @@ async def start(client, m):
                     await db.bump_free(uid)
                     free_left = free - used - 1
                 else:
+                    if ads:
+                        return await monetag.send_ad_prompt(client, m, payload)
                     return await send_verify(client, m, stage, payload)
     await deliver(client, m, payload)
     if free_left is not None and db.get("free_notice"):
