@@ -267,6 +267,32 @@ def copy_supported() -> bool:
     return _COPY_OK["v"]
 
 
+_WEB_OK = {}
+
+
+def webapp_supported() -> bool:
+    """True when the library can build a Mini App button (InlineKeyboardButton(web_app=WebAppInfo(...)))."""
+    if "v" not in _WEB_OK:
+        try:
+            from pyrogram.types import WebAppInfo  # noqa: F401
+
+            _WEB_OK["v"] = "web_app" in inspect.signature(Btn.__init__).parameters
+        except Exception:
+            _WEB_OK["v"] = False
+    return _WEB_OK["v"]
+
+
+def _rows_supported(rows: list) -> bool:
+    """Can the library build every special button of these rows? (If not, the Bot API is used.)"""
+    for row in rows:
+        for b in row:
+            if "copy" in b and not copy_supported():
+                return False
+            if "webapp" in b and not webapp_supported():
+                return False
+    return True
+
+
 def copy_button(label: str, text: str):
     """A library button that copies `text` on one tap. Only when the library cannot build it (or the text is
     longer than Telegram's 256 characters) a normal button is returned that sends the text in a message."""
@@ -306,6 +332,13 @@ def rows_to_markup(rows: list):
         for b in row:
             if "copy" in b:
                 r.append(copy_button(b["text"], b["copy"]))
+            elif "webapp" in b:
+                if webapp_supported():
+                    from pyrogram.types import WebAppInfo
+
+                    r.append(Btn(b["text"], web_app=WebAppInfo(url=b["webapp"])))
+                else:
+                    r.append(Btn(b["text"], url=b["webapp"]))
             elif "url" in b:
                 r.append(Btn(b["text"], url=b["url"]))
             else:
@@ -366,6 +399,8 @@ def _raw_markup(rows: list) -> dict:
             j = {"text": sc(b["text"])}
             if "copy" in b:
                 j["copy_text"] = {"text": b["copy"][:256]}
+            elif "webapp" in b:
+                j["web_app"] = {"url": b["webapp"]}
             elif "url" in b:
                 j["url"] = b["url"]
             else:
@@ -382,7 +417,7 @@ async def send_buttons(client, chat_id, text: str, rows: list, photo=None):
     """Sends `text` (HTML) with inline buttons. Copy buttons copy on ONE tap: through the library when it has
     them, otherwise straight through the Bot API. Only if both fail a tap-to-copy-message button is used."""
     for pic in ([photo, None] if photo else [None]):
-        if copy_supported():
+        if _rows_supported(rows):
             try:
                 mk = rows_to_markup(rows)
                 if pic:
@@ -405,7 +440,7 @@ async def send_buttons(client, chat_id, text: str, rows: list, photo=None):
 
 
 async def edit_buttons(client, msg, text: str, rows: list):
-    if copy_supported():
+    if _rows_supported(rows):
         try:
             return await msg.edit_text(text, reply_markup=rows_to_markup(rows), disable_web_page_preview=True)
         except Exception as e:
@@ -973,6 +1008,7 @@ async def deliver(client, m, payload):
 
     if sent:
         await db.touch_open(uid)  # starts the cooldown
+        await db.ad_bump(uid)  # counts delivered links (Monetag 'alternate' / 'some links' modes)
     if not sent and not cancelled and not failed:
         await m.reply("❌ These files are no longer available.")
     if cancelled:

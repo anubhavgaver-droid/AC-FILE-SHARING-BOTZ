@@ -61,9 +61,9 @@ def _smart_style(text, callback_data):
     label = (text or "").lower() if isinstance(text, str) else ""
     if cb.endswith("cancel") or "cancel" in label or "ᴄᴀɴᴄᴇʟ" in label:
         return "danger"
-    if cb.startswith("k_") and isinstance(text, str):
+    if cb.startswith(("k_", "mm_")) and isinstance(text, str):
         tail = text.rstrip()
-        if tail.endswith("✅"):
+        if tail.endswith("✅") or (cb.startswith("mm_") and tail.startswith("✅")):
             return "success"
         if tail.endswith("❌"):
             return "primary"

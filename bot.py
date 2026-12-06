@@ -18,6 +18,7 @@ from database import BOTS, MAIN_DB, Bot, db
 import stream
 import weblinks
 import clonemgr
+import monetag
 from helpers import log_event, now_ist, set_menu
 import compat
 import smallcaps
@@ -48,6 +49,7 @@ async def web_server():
     w = web.Application()
     stream.setup(w, app)
     weblinks.setup(w, app)
+    monetag.setup(w)
     w.add_routes([web.get("/health", root)])
     runner = web.AppRunner(w)
     await runner.setup()

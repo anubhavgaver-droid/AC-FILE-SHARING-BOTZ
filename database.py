@@ -85,6 +85,17 @@ DEFAULTS = {
     "clone_enabled": False,  # users may request their own copy (clone) of this bot
     "clone_max_total": 3,  # clones running on this server at most
     "clone_max_per_user": 1,
+    "monetag_enabled": False,  # Monetag Mini App ads instead of the shortener verification
+    "monetag_zone": "",  # your Monetag SDK zone id (a number)
+    "monetag_mode": "every",  # every | some | alternate | time
+    "monetag_percent": 50,  # 'some links': share of links that get an ad
+    "monetag_period": 3600,  # 'by time': seconds without ads after one ad
+    "monetag_verify": "postback",  # postback (secure) | trust (the page's word only)
+    "monetag_min_seconds": 8,  # 'trust': minimum watching time
+    "monetag_sdk_url": "https://libtl.com/sdk.js",  # copy the exact URL from your Monetag dashboard
+    "monetag_tutorial": "",
+    "monetag_secret": "",
+    "monetag_text": "📺 <b>Watch a short ad to unlock your links</b>\n\nTap <b>Watch Ad</b>. When the ad ends, your files arrive here automatically.",
     "quote_replies": False,  # False = replies are NOT sent as a quoted reply to the user's message
     "link_cooldown": 0,  # seconds a user must wait after opening a link before the next one (0 = off)
     "cooldown_text": "⏳ <b>Please wait {time}</b> before opening another link.",
@@ -115,6 +126,7 @@ class Database:
         self.name = name or DB_NAME
         self.owner_id = OWNER_ID if owner_id is None else owner_id
         self.is_main = is_main
+        self.bot_id = 0  # set for clones by clonemgr
         d = self.cli[self.name]
         self.cfg = d.settings
         self.users = d.users
@@ -131,6 +143,9 @@ class Database:
         self.channels = d.connected_channels
         self.joins = d.join_invites
         self.payments = d.payments
+        self.ad_log = d.ad_log  # one row per verified ad (statistics)
+        self.ad_sessions = d.ad_sessions  # Monetag ad sessions (used on the main database)
+        self.monetag_keys = d.monetag_keys  # postback secret -> bot (main database)
         self.clones = d.clones  # clone registry (used on the main database)
         self.clone_requests = d.clone_requests
         self.cache = dict(DEFAULTS)
@@ -202,6 +217,21 @@ class Database:
 
     async def reset_free(self, uid):
         await self.users.update_one({"_id": uid}, {"$set": {"free_used": 0}})
+
+    # ---- ads (Monetag) ----
+    async def ad_state(self, uid):
+        doc = await self.users.find_one({"_id": uid}) or {}
+        return {"seq": int(doc.get("ad_seq", 0)), "last": float(doc.get("ad_last", 0))}
+
+    async def ad_bump(self, uid):  # one more link delivered to this user
+        await self.users.update_one({"_id": uid}, {"$inc": {"ad_seq": 1}}, upsert=True)
+
+    async def ad_mark(self, uid):  # a verified ad
+        await self.users.update_one({"_id": uid}, {"$set": {"ad_last": time.time()}}, upsert=True)
+        await self.ad_log.insert_one({"_id": f"{uid}-{time.time_ns()}", "uid": uid, "at": time.time()})
+
+    async def ads_today(self, since):
+        return await self.ad_log.count_documents({"at": {"$gte": since}})
 
     # ---- link cooldown ----
     async def touch_open(self, uid):

@@ -75,6 +75,7 @@ async def start_clone(doc):
         in_memory=True,
     )
     cdb = Database(cli=MAIN_DB.cli, name=f"{MAIN_DB.name}_c{bot_id}", owner_id=doc["owner"], is_main=False)
+    cdb.bot_id = bot_id
     bot = Bot(bot_id, client, cdb, is_main=False, username=doc.get("username", ""))
     client.bot_ctx = bot  # must be set before start(): handlers are bound while the plugins load
     await cdb.load()
